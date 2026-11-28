@@ -164,4 +164,83 @@ describe('Cloudflare route behaviour for the owner', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'UPSTREAM_FORBIDDEN' });
   });
+
+  test('R2 only touches buckets named on the project', async () => {
+    const r2 = await import('@/app/api/cloudflare/r2/route');
+    const foreign = await r2.GET(request('/api/cloudflare/r2?projectName=app&bucket=other-bucket', 'GET'));
+    expect(foreign.status).toBe(403);
+    expect(cloudflare.cloudflareRequest).not.toHaveBeenCalled();
+
+    (projects.getProject as ReturnType<typeof vi.fn>).mockResolvedValueOnce(project('owner', { cloudflareResourcesJson: '{not-json' }));
+    expect((await r2.GET(request('/api/cloudflare/r2?projectName=app&bucket=app-files', 'GET'))).status).toBe(403);
+
+    (cloudflare.cloudflareRequest as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { key: 'notes/a.txt', size: 3, etag: 'e', last_modified: 't', http_metadata: { contentType: 'text/plain' } },
+    ]);
+    const listed = await r2.GET(request('/api/cloudflare/r2?projectName=app&bucket=app-files&prefix=notes/', 'GET'));
+    expect(await listed.json()).toMatchObject({ objects: [{ key: 'notes/a.txt', contentType: 'text/plain' }] });
+
+    const removed = await r2.DELETE(request('/api/cloudflare/r2', 'DELETE', { projectName: 'app', bucket: 'app-files', key: 'notes/a b.txt' }));
+    expect(removed.status).toBe(200);
+    const deletedPath = (cloudflare.cloudflareRequest as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as string;
+    expect(deletedPath).toContain('/objects/notes/a%20b.txt');
+  });
+
+  test('R2 uploads stop at 10 MB and map an upstream 401 to forbidden', async () => {
+    const r2 = await import('@/app/api/cloudflare/r2/route');
+    const big = new FormData();
+    big.set('projectName', 'app');
+    big.set('bucket', 'app-files');
+    big.set('key', 'big.bin');
+    big.set('file', new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'big.bin'));
+    expect((await r2.POST(new Request('http://localhost/api/cloudflare/r2', { method: 'POST', body: big }))).status).toBe(413);
+
+    const form = new FormData();
+    form.set('projectName', 'app');
+    form.set('bucket', 'app-files');
+    form.set('key', 'notes/a.txt');
+    form.set('file', new File(['hi'], 'a.txt', { type: 'text/plain' }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ success: false, errors: [{ message: 'denied' }] }, { status: 401 }));
+    const denied = await r2.POST(new Request('http://localhost/api/cloudflare/r2', { method: 'POST', body: form }));
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: 'UPSTREAM_FORBIDDEN' });
+
+    const again = new FormData();
+    again.set('projectName', 'app');
+    again.set('bucket', 'app-files');
+    again.set('key', 'notes/a.txt');
+    again.set('file', new File(['hi'], 'a.txt', { type: 'text/plain' }));
+    fetchMock.mockResolvedValue(Response.json({ success: true }));
+    const uploaded = await r2.POST(new Request('http://localhost/api/cloudflare/r2', { method: 'POST', body: again }));
+    expect(await uploaded.json()).toEqual({ key: 'notes/a.txt', size: 2 });
+    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain('/r2/buckets/app-files/objects/notes/a.txt');
+    fetchMock.mockRestore();
+  });
+
+  test('a custom domain has to belong to an active full zone', async () => {
+    const domain = await import('@/app/api/cloudflare/domain/route');
+    (cloudflare.listCloudflareZones as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { name: 'example.com', status: 'pending', type: 'full' },
+      { name: 'example.com', status: 'active', type: 'partial' },
+      { name: 'example.com', status: 'active', type: 'full' },
+    ]);
+    const listed = await domain.GET(request('/api/cloudflare/domain?projectName=app', 'GET'));
+    expect(await listed.json()).toMatchObject({ zones: [{ name: 'example.com', status: 'active', type: 'full' }] });
+
+    const foreign = await domain.POST(request('/api/cloudflare/domain', 'POST', { projectName: 'app', domain: 'evil.test' }));
+    expect(foreign.status).toBe(400);
+    expect(cloudflare.addCloudflarePagesDomain).not.toHaveBeenCalled();
+
+    (projects.getProject as ReturnType<typeof vi.fn>).mockResolvedValue(project('owner', { cloudflareCustomDomain: 'old.example.com' }));
+    (cloudflare.addCloudflarePagesDomain as ReturnType<typeof vi.fn>).mockResolvedValue({ name: 'app.example.com', status: 'pending' });
+    const added = await domain.POST(request('/api/cloudflare/domain', 'POST', { projectName: 'app', domain: 'app.example.com' }));
+    expect(added.status).toBe(200);
+    expect(cloudflare.removeCloudflarePagesDomain).toHaveBeenCalledWith(expect.objectContaining({ domain: 'old.example.com' }));
+    expect(projects.updateCloudflareProjectConfig).toHaveBeenCalledWith({ projectName: 'app', cloudflareCustomDomain: 'app.example.com' });
+
+    (projects.getProject as ReturnType<typeof vi.fn>).mockResolvedValue(project('owner', { cloudflareProjectName: undefined }));
+    const undeployed = await domain.GET(request('/api/cloudflare/domain?projectName=app', 'GET'));
+    expect(undeployed.status).toBe(500);
+    expect(await undeployed.json()).toMatchObject({ code: 'INTERNAL_ERROR' });
+  });
 });
