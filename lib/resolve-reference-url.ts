@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { fetchExaUrlContext, formatExaContextForPrompt } from '@/lib/exa-url-context';
-import { isHttpUrl, normalizeReferenceUrl } from '@/lib/url-reference';
+import { isHttpUrl, normalizeReferenceUrl, publicReferenceUrl } from '@/lib/url-reference';
 
 /** Resolve optional reference URL into a prompt appendix (empty if none / Exa unavailable). */
 export async function appendReferenceUrlToPrompt(
@@ -13,7 +13,7 @@ export async function appendReferenceUrlToPrompt(
     (options.storedReferenceUrl?.trim() ? normalizeReferenceUrl(options.storedReferenceUrl) : undefined) ||
     (isHttpUrl(options.storedDescription) ? normalizeReferenceUrl(options.storedDescription) : undefined);
 
-  if (!candidate) {
+  if (!candidate || !publicReferenceUrl(candidate)) {
     return { prompt: basePrompt };
   }
 

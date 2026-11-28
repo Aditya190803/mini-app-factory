@@ -6,7 +6,7 @@ const schema = z.object({
   message: z.string().max(1_000),
   digest: z.string().max(100).optional(),
   path: z.string().max(500).optional(),
-  boundary: z.enum(['page', 'global']),
+  boundary: z.enum(['page', 'global', 'window', 'rejection']),
 }).strict();
 
 /**

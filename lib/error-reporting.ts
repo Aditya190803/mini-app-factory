@@ -22,9 +22,20 @@ export type ErrorContext = {
 const recent = new Map<string, number>();
 const DEDUPE_MS = 60_000;
 
+/** Strip credentials that upstream errors and stacks sometimes echo. */
+export function redactSecrets(value: string): string {
+  return value
+    .replace(/bearer\s+[a-z0-9._\-+/=]{8,}/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk|rk|ghp|gho|ghu|github_pat|xox[baprs])-[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bmaf[12]\.[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\b(access_token|refresh_token|client_secret|api_key)(["']?\s*[:=]\s*["']?)[^\s&"',}]+/gi, '$1$2[redacted]');
+}
+
 function describe(error: unknown) {
-  if (error instanceof Error) return { message: error.message, stack: error.stack, name: error.name };
-  return { message: typeof error === 'string' ? error : JSON.stringify(error) };
+  if (error instanceof Error) {
+    return { message: redactSecrets(error.message), stack: error.stack ? redactSecrets(error.stack) : undefined, name: error.name };
+  }
+  return { message: redactSecrets(typeof error === 'string' ? error : JSON.stringify(error)) };
 }
 
 async function send(text: string) {

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { getProjectRole, getUserId, requireProjectAccessById, requireUserId } from "./auth";
 
@@ -29,6 +29,18 @@ function assertFileSize(path: string, content: string) {
   if (content.length > MAX_FILE_BYTES) throw new Error(`${path} is too large (limit ${MAX_FILE_BYTES} bytes)`);
 }
 
+/** Read a project's files. A rewrite refuses an over-limit set instead of deleting the unseen tail. */
+async function projectFiles(ctx: QueryCtx | MutationCtx, projectId: Id<"projects">, rewrite: boolean) {
+  const files = await ctx.db
+    .query("projectFiles")
+    .withIndex("by_project", (q) => q.eq("projectId", projectId))
+    .take(MAX_FILES_PER_PROJECT + (rewrite ? 1 : 0));
+  if (rewrite && files.length > MAX_FILES_PER_PROJECT) {
+    throw new Error(`This project has too many files to update safely (limit ${MAX_FILES_PER_PROJECT})`);
+  }
+  return files;
+}
+
 async function bumpFilesVersion(ctx: MutationCtx, projectId: Id<"projects">, patch: { pageCount?: number } = {}) {
   const project = await ctx.db.get(projectId);
   if (!project) return 0;
@@ -44,10 +56,7 @@ export const getFilesByProject = query({
     const project = await ctx.db.get(args.projectId);
     if (!(await getProjectRole(ctx, project, await getUserId(ctx)))) return [];
 
-    return await ctx.db
-      .query("projectFiles")
-      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
-      .collect();
+    return await projectFiles(ctx, args.projectId, false);
   },
 });
 
@@ -60,10 +69,7 @@ export const getFilesSnapshot = query({
   handler: async (ctx, args) => {
     const project = await ctx.db.get(args.projectId);
     if (!project || !(await getProjectRole(ctx, project, await getUserId(ctx)))) return null;
-    const files = await ctx.db
-      .query("projectFiles")
-      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
-      .collect();
+    const files = await projectFiles(ctx, args.projectId, false);
     return { files, filesVersion: project.filesVersion ?? 0 };
   },
 });
@@ -92,10 +98,7 @@ export const getPublishedFiles = query({
       .first();
     if (!project?.isPublished) return [];
 
-    const files = await ctx.db
-      .query("projectFiles")
-      .withIndex("by_project", (q) => q.eq("projectId", project._id))
-      .collect();
+    const files = await projectFiles(ctx, project._id, false);
     return files.map(({ path, content, language, fileType }) => ({
       path,
       content,
@@ -175,6 +178,13 @@ export const saveFile = mutation({
         updatedAt: now,
       });
     } else {
+      const stored = await ctx.db
+        .query("projectFiles")
+        .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
+        .take(MAX_FILES_PER_PROJECT);
+      if (stored.length >= MAX_FILES_PER_PROJECT) {
+        throw new Error(`This project has too many files to update safely (limit ${MAX_FILES_PER_PROJECT})`);
+      }
       fileId = await ctx.db.insert("projectFiles", {
         projectId: args.projectId,
         path: args.path,
@@ -249,10 +259,7 @@ export const saveFiles = mutation({
     let pageCount = 0;
 
     // Get existing files to identify which ones to delete
-    const existingFiles = await ctx.db
-      .query("projectFiles")
-      .withIndex("by_project", (q) => q.eq("projectId", args.projectId))
-      .collect();
+    const existingFiles = await projectFiles(ctx, args.projectId, true);
 
     const inputPaths = new Set(args.files.map(f => f.path));
 
@@ -342,6 +349,7 @@ export const migrateLegacyFiles = mutation({
   },
   handler: async (ctx, args) => {
     const project = await requireProjectAccessById(ctx, args.projectId);
+    if (args.files.length > MAX_FILES_PER_PROJECT) throw new Error(`Projects are limited to ${MAX_FILES_PER_PROJECT} files`);
 
     const existing = await ctx.db
       .query("projectFiles")

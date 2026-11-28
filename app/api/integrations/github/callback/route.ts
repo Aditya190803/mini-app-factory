@@ -1,6 +1,7 @@
 import { stackServerApp } from "@/stack/server";
 import { consumeOAuthStateCookie, getBaseUrl } from "@/lib/oauth";
 import { upsertIntegrationTokens } from "@/lib/integrations";
+import { providerSignal } from "@/lib/fetch-timeout";
 
 const COOKIE_NAME = "oauth_github_state";
 
@@ -41,11 +42,12 @@ export async function GET(req: Request) {
       code,
       redirect_uri: redirectUri,
     }),
+    signal: providerSignal(),
   });
 
   if (!tokenResp.ok) {
-    // Log, don't return: the upstream body can echo request details.
-    console.error("GitHub token exchange failed:", tokenResp.status, await tokenResp.text().catch(() => ""));
+    // Status only. The body can echo the client secret or the authorization code.
+    console.error("GitHub token exchange failed", { status: tokenResp.status });
     return Response.json({ error: "GitHub token exchange failed" }, { status: 502 });
   }
 
@@ -55,7 +57,7 @@ export async function GET(req: Request) {
     error_description?: string;
   };
   if (tokenData.error) {
-    console.error("GitHub OAuth error:", tokenData.error, tokenData.error_description);
+    console.error("GitHub OAuth error", { error: tokenData.error });
     return Response.json({ error: "GitHub token exchange failed" }, { status: 500 });
   }
   if (!tokenData.access_token) {
