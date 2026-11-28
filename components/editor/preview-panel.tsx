@@ -12,6 +12,7 @@ import {
   Tablet,
 } from 'lucide-react'
 import type { ProjectFile } from '@/lib/page-builder'
+import { PREVIEW_FRAME_PATH, PREVIEW_SANDBOX } from '@/lib/preview-frame'
 import { Badge, Button, IconButton, Segmented, StatusDot } from '@/components/kit'
 import { cn } from '@/lib/utils'
 
@@ -35,6 +36,15 @@ const WIDTHS: Record<ViewportMode, string> = {
   desktop: '100%',
   tablet: '768px',
   mobile: '390px',
+}
+
+function buildVfsPayload(input: ProjectFile[]) {
+  return input.reduce<
+    Record<string, { content: string; language: ProjectFile['language']; fileType: ProjectFile['fileType'] }>
+  >((acc, file) => {
+    acc[file.path] = { content: file.content, language: file.language, fileType: file.fileType }
+    return acc
+  }, {})
 }
 
 /**
@@ -71,15 +81,24 @@ export default function PreviewPanel({
 
   const iframeRef = React.useRef<HTMLIFrameElement>(null)
   const lastFilesRef = React.useRef<ProjectFile[]>(files)
+  const filesRef = React.useRef(files)
+  filesRef.current = files
   const vfsVersionRef = React.useRef(0)
   const vfsInitializedRef = React.useRef(false)
   /**
-   * The document the frame is showing. Deliberately not `previewHtml` itself: srcDoc changes
-   * reload the frame, and previewHtml is rebuilt on every keystroke, which reloaded the preview
-   * (and threw away the CSS hot-swap below) while typing. Style-only edits never touch it; other
-   * edits replace it once typing pauses.
+   * The document the frame is showing. Deliberately not `previewHtml` itself: every previewHtml
+   * change used to reload the frame, including once per keystroke. Style-only edits never touch
+   * it; other edits replace it once typing pauses.
+   *
+   * The frame navigates to /preview/frame (an opaque sandbox) and the parent posts the HTML in.
+   * srcdoc would inherit this page's CSP, and generated inline scripts would not run.
    */
   const [frameDoc, setFrameDoc] = React.useState(previewHtml)
+  const frameDocRef = React.useRef(frameDoc)
+  frameDocRef.current = frameDoc
+  const frameReadyRef = React.useRef(false)
+  const selectingRef = React.useRef(selecting)
+  selectingRef.current = selecting
   const hotSwappedRef = React.useRef(false)
   const onNavigateRef = React.useRef(onNavigate)
   React.useEffect(() => {
@@ -88,20 +107,12 @@ export default function PreviewPanel({
 
   const hasWorker = files.some((file) => file.fileType === 'worker')
 
-  const buildVfsPayload = (input: ProjectFile[]) =>
-    input.reduce<
-      Record<string, { content: string; language: ProjectFile['language']; fileType: ProjectFile['fileType'] }>
-    >((acc, file) => {
-      acc[file.path] = { content: file.content, language: file.language, fileType: file.fileType }
-      return acc
-    }, {})
-
   // Style-only edits are hot-swapped rather than reloading the frame, which is
   // what keeps scroll position and any in-page state while you tune CSS.
   React.useEffect(() => {
     const changed = files.filter((file, index) => file.content !== lastFilesRef.current[index]?.content)
     const stylesOnly = changed.length > 0 && changed.every((file) => file.fileType === 'style')
-    hotSwappedRef.current = stylesOnly && Boolean(iframeRef.current?.contentWindow)
+    hotSwappedRef.current = stylesOnly && frameReadyRef.current && Boolean(iframeRef.current?.contentWindow)
 
     if (stylesOnly && iframeRef.current?.contentWindow) {
       for (const style of changed) {
@@ -135,6 +146,20 @@ export default function PreviewPanel({
     return () => window.clearTimeout(timer)
   }, [previewHtml])
 
+  const postVfs = React.useCallback((frame: Window) => {
+    frame.postMessage(
+      { type: 'init-vfs', files: buildVfsPayload(filesRef.current), version: ++vfsVersionRef.current },
+      '*',
+    )
+    vfsInitializedRef.current = true
+    if (selectingRef.current) frame.postMessage({ type: 'toggle-selector', active: true }, '*')
+  }, [])
+
+  React.useEffect(() => {
+    if (livePreviewUrl || !frameReadyRef.current) return
+    iframeRef.current?.contentWindow?.postMessage({ type: 'render-html', html: frameDoc }, '*')
+  }, [frameDoc, livePreviewUrl])
+
   React.useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // Only this preview frame may drive the editor. Any other window (an opener, another
@@ -143,6 +168,17 @@ export default function PreviewPanel({
       const data: unknown = event.data
       if (!data || typeof data !== 'object') return
       const message = data as { type?: unknown; path?: unknown }
+      if (message.type === 'preview-shell-ready') {
+        frameReadyRef.current = false
+        iframeRef.current.contentWindow?.postMessage({ type: 'render-html', html: frameDocRef.current }, '*')
+        return
+      }
+      if (message.type === 'preview-document-ready') {
+        frameReadyRef.current = true
+        const frame = iframeRef.current.contentWindow
+        if (frame) postVfs(frame)
+        return
+      }
       if (message.type === 'navigate' && typeof message.path === 'string') {
         onNavigateRef.current?.(message.path.replace(/^\/+/, ''))
         return
@@ -156,7 +192,7 @@ export default function PreviewPanel({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [])
+  }, [postVfs])
 
   React.useEffect(() => {
     iframeRef.current?.contentWindow?.postMessage({ type: 'toggle-selector', active: selecting }, '*')
@@ -254,21 +290,20 @@ export default function PreviewPanel({
           style={{ width: WIDTHS[mode], minHeight: mode === 'desktop' ? '100%' : '600px' }}
         >
           <iframe
-            key={refreshKey}
+            key={livePreviewUrl ? `live-${refreshKey}` : `local-${refreshKey}`}
             ref={iframeRef}
-            {...(livePreviewUrl ? { src: livePreviewUrl } : { srcDoc: frameDoc })}
+            src={livePreviewUrl || PREVIEW_FRAME_PATH}
             className="size-full border-0"
-            sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
+            sandbox={PREVIEW_SANDBOX}
             title="Project preview"
             onLoad={() => {
+              // The local frame posts preview-document-ready once the generated
+              // document is listening. Resetting readiness here races that message:
+              // load can arrive after it and drop the next HTML update.
+              if (!livePreviewUrl) return
               const frame = iframeRef.current?.contentWindow
               if (!frame) return
-              frame.postMessage(
-                { type: 'init-vfs', files: buildVfsPayload(files), version: ++vfsVersionRef.current },
-                '*'
-              )
-              vfsInitializedRef.current = true
-              if (selecting) frame.postMessage({ type: 'toggle-selector', active: true }, '*')
+              postVfs(frame)
             }}
           />
         </div>
