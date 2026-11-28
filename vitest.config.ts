@@ -16,6 +16,14 @@ export default defineConfig({
       reporter: ['text-summary', 'html', 'lcov'],
       include: ['lib/**', 'convex/**', 'app/api/**', 'hooks/**'],
       exclude: ['convex/_generated/**'],
+      // Just under the measured floor (lines 72.48, statements 69.31, functions 69.47, branches 59.04)
+      // so a regression fails CI without flaking on a one-line swing.
+      thresholds: {
+        lines: 71,
+        statements: 68,
+        functions: 68,
+        branches: 58,
+      },
     },
     env: {
       NEXT_PUBLIC_CONVEX_URL: 'https://test.convex.cloud',
