@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { useMutation, useQuery } from 'convex/react'
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { Button, EmptyState, Spinner } from '@/components/kit'

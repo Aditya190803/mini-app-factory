@@ -2,7 +2,7 @@
 
 import { ReactNode, useCallback, useMemo } from "react";
 import { ConvexProviderWithAuth, ConvexReactClient } from "convex/react";
-import { useUser } from "@stackframe/stack";
+import { useUser } from "@/stack/user";
 import { stackClientApp } from "@/stack/client";
 
 const convex = new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL!);

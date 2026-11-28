@@ -1,4 +1,5 @@
 import 'server-only';
+import { providerSignal } from '@/lib/fetch-timeout';
 import { z } from 'zod';
 
 /**
@@ -18,8 +19,13 @@ const API = 'https://api.github.com';
 
 /** Pass `schema` when the response decides what gets written; it is validated, not cast. */
 export async function githubRequest<T>(path: string, token: string, init?: RequestInit, schema?: z.ZodType<T>): Promise<T> {
-  const response = await fetch(path.startsWith('http') ? path : `${API}${path}`, {
+  // An absolute URL here would send the user's token to whatever host the caller named.
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('://')) {
+    throw new GitHubApiError(400, 'Refusing a GitHub request that is not an API path');
+  }
+  const response = await fetch(`${API}${path}`, {
     ...init,
+    signal: providerSignal(init),
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${token}`,

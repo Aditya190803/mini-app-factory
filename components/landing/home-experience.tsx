@@ -1,6 +1,6 @@
 'use client'
 
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { TopBar, NavLink } from '@/components/shell/top-bar'
 import { ThemeToggle } from '@/components/shell/theme-toggle'
 import { AccountMenu } from '@/components/shell/account-menu'

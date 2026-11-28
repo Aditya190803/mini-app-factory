@@ -1,3 +1,7 @@
+import { installClientErrorReporting } from '@/lib/report-client-error'
+
+installClientErrorReporting()
+
 const EXTENSION_ATTRS = [
   'bis_skin_checked',
   'bis_register',

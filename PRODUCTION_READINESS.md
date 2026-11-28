@@ -24,6 +24,6 @@ Follow [REQUIREMENTS.md](REQUIREMENTS.md) for environment variables, Convex migr
 4. Exercise Cloudflare OAuth, resource confirmation, deployment, rollback and teardown in a test account. Verify GitHub and Netlify paths if enabled.
 5. Check CSP reports through sign-in and editing before enabling enforcement. CSP remains report-only by default.
 
-Generated content still uses the application's origin with an opaque-origin sandbox. A separate content origin remains an infrastructure follow-up. Public smoke tests do not replace authenticated integration tests.
+Generated content still uses the application's origin with an opaque-origin sandbox. A separate content origin remains an infrastructure follow-up. CI now also runs authenticated Playwright flows against a dev-only seam that is refused in production; those runs do not replace the live sign-in, Convex, and provider checks above.
 
 No production deployment, external resource creation, commit or push was performed by this review.

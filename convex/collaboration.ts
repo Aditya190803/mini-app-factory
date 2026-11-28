@@ -18,8 +18,8 @@ export const listAccess = query({
     const project = await ctx.db.get(args.projectId);
     if (!project || project.userId !== userId) return null;
     const [members, invites] = await Promise.all([
-      ctx.db.query('projectMembers').withIndex('by_project', (q) => q.eq('projectId', args.projectId)).collect(),
-      ctx.db.query('projectInvites').withIndex('by_project', (q) => q.eq('projectId', args.projectId)).collect(),
+      ctx.db.query('projectMembers').withIndex('by_project', (q) => q.eq('projectId', args.projectId)).take(100),
+      ctx.db.query('projectInvites').withIndex('by_project', (q) => q.eq('projectId', args.projectId)).take(100),
     ]);
     return { members, invites: invites.filter((invite) => !invite.revokedAt && invite.expiresAt > Date.now() && invite.useCount < invite.maxUses) };
   },

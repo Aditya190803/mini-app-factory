@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { upstreamErrorResponse, apiError } from '@/lib/api-route';
 import { CloudflareApiError, cloudflareRequest } from '@/lib/cloudflare';
+import { providerSignal } from '@/lib/fetch-timeout';
 import { getIntegrationTokens } from '@/lib/integrations';
 import { requireProjectRole } from '@/lib/project-access';
 
@@ -43,7 +44,8 @@ export async function POST(req: Request) {
   if (!parsed.success || !(file instanceof File)) return apiError(400, 'Invalid upload', 'INVALID_REQUEST');
   if (file.size > 10 * 1024 * 1024) return Response.json({ error: 'Uploads are limited to 10 MB' }, { status: 413 });
   const ctx = await context(parsed.data.projectName, parsed.data.bucket); if (!ctx.ok) return ctx.error;
-  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(ctx.accountId)}/r2/buckets/${encodeURIComponent(parsed.data.bucket)}/objects/${parsed.data.key.split('/').map(encodeURIComponent).join('/')}`, { method: 'PUT', headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': file.type || 'application/octet-stream' }, body: await file.arrayBuffer() });
+  const body = await file.arrayBuffer();
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(ctx.accountId)}/r2/buckets/${encodeURIComponent(parsed.data.bucket)}/objects/${parsed.data.key.split('/').map(encodeURIComponent).join('/')}`, { method: 'PUT', headers: { Authorization: `Bearer ${ctx.token}`, 'Content-Type': file.type || 'application/octet-stream' }, body, signal: providerSignal({ body }) });
   const payload = await response.json().catch(() => null) as { success?: boolean; errors?: Array<{ message?: string }> } | null;
   if (!response.ok || !payload?.success) {
     const message = payload?.errors?.map((item) => item.message).filter(Boolean).join('; ') || `Cloudflare upload failed (${response.status})`;

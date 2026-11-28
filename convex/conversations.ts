@@ -3,6 +3,7 @@ import { internalMutation, mutation, query } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { requireAdmin, requireProjectAccessById, requireProjectReadAccessById } from './auth';
+import { MAX_FILES_PER_PROJECT } from './files';
 
 const MESSAGE_PAGE = 200;
 const VERSION_PAGE = 30;
@@ -42,6 +43,8 @@ export const appendMessage = mutation({
   },
   handler: async (ctx, args) => {
     await requireProjectAccessById(ctx, args.projectId);
+    if (args.content.length > 100_000) throw new Error('Message is too long');
+    if ((args.detailsJson?.length ?? 0) > 100_000) throw new Error('Message details are too long');
     const now = Date.now();
     return ctx.db.insert('projectMessages', {
       ...args,
@@ -112,7 +115,10 @@ async function readSnapshot(ctx: QueryCtx | MutationCtx, version: Doc<'projectVe
   const chunks = await ctx.db
     .query('projectVersionChunks')
     .withIndex('by_version', (q) => q.eq('versionId', version._id))
-    .collect();
+    .take(33);
+  if (chunks.length > 32 || (version.chunkCount !== undefined && chunks.length < version.chunkCount)) {
+    throw new Error('Version snapshot is incomplete');
+  }
   return chunks.sort((a, b) => a.index - b.index).map((chunk) => chunk.data).join('');
 }
 
@@ -147,7 +153,8 @@ export const restoreVersion = mutation({
   handler: async (ctx, { projectId, versionId }) => {
     const project = await requireProjectAccessById(ctx, projectId);
     const files = await loadVersionFiles(ctx, projectId, versionId);
-    const existing = await ctx.db.query('projectFiles').withIndex('by_project', (q) => q.eq('projectId', projectId)).collect();
+    const existing = await ctx.db.query('projectFiles').withIndex('by_project', (q) => q.eq('projectId', projectId)).take(MAX_FILES_PER_PROJECT + 1);
+    if (existing.length > MAX_FILES_PER_PROJECT) throw new Error(`This project has too many files to update safely (limit ${MAX_FILES_PER_PROJECT})`);
     for (const file of existing) await ctx.db.delete(file._id);
     const now = Date.now();
     for (const file of files) await ctx.db.insert('projectFiles', { ...file, projectId, createdAt: now, updatedAt: now });
@@ -166,6 +173,7 @@ export const createRun = mutation({
   },
   handler: async (ctx, args) => {
     await requireProjectAccessById(ctx, args.projectId);
+    if (args.prompt.length > 20_000) throw new Error('Prompt is too long');
     const now = Date.now();
     // One file-writing run per project. Two tabs (or a double-fired effect) running builds at
     // once doubled the cost and the second save overwrote the first. Discussion does not write

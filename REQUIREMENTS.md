@@ -66,15 +66,69 @@ bun convex deploy   # production
    | Where | Variable | Effect |
    | --- | --- | --- |
    | App | `ERROR_REPORT_WEBHOOK_URL` | Server and client errors are posted here as `{ text }` |
-   | App | `CSP_ENFORCE=1` | Enforces the CSP in `proxy.ts` (report-only until then) |
+   | App | `CSP_ENFORCE=1` | Blocks on the CSP in `proxy.ts`. Leave unset to keep report-only. |
    | Convex | `MAF_ALERT_WEBHOOK_URL` | Alert when runs fail in bulk |
    | Convex | `MAF_ALERT_FAILURE_THRESHOLD` | Failures per 15 minutes before alerting (default 5) |
    | Convex | `MAF_AI_DAILY_LIMIT` / `MAF_AI_MONTHLY_LIMIT` | Shared-key builds per user (defaults 100 / 1500) |
 
-6. **Roll out the CSP**: watch the browser console for
-   `Content-Security-Policy-Report-Only` violations on sign-in, the projects
-   list and settings, then set `CSP_ENFORCE=1`. Enforcing renders pages
-   dynamically (the nonce is per request).
+6. **Roll out the CSP.** `proxy.ts` sends the policy as
+   `Content-Security-Policy-Report-Only` until you set `CSP_ENFORCE=1`.
+   The policy text does not change between the two; only the header name does.
+   A per-request nonce is already on the scripts in both modes, so pages
+   render dynamically either way. A static page cannot carry that nonce, and
+   report-only would then report every Next.js script as a violation.
+
+   Browsers post violations to `POST /api/csp-report` (`report-uri`, and
+   `report-to` with the `Reporting-Endpoints` header). The route rejects
+   bodies over 16KB, allows 30 reports per minute per address, and logs the
+   directive and blocked URL through `reportError`. Set
+   `ERROR_REPORT_WEBHOOK_URL` if you want those lines in chat as well as
+   the server log. Search the log for `"source":"csp"`.
+
+   Before enforcing:
+
+   1. Deploy with `CSP_ENFORCE` unset.
+   2. Sign in, open the project list, settings, and the editor, and use the
+      preview. In the browser console, filter for
+      `Content-Security-Policy-Report-Only`. On the server, read the `csp`
+      log lines.
+   3. When a real session stays quiet, set `CSP_ENFORCE=1` and redeploy.
+      Unset it to go back to report-only. Do not change the default in the repo.
+
+   What the enforced policy allows, and why:
+
+   - Scripts: same origin plus the request nonce and `'strict-dynamic'`.
+     `'unsafe-inline'` is not set. Development also allows `'unsafe-eval'`
+     (React's overlay) and `https://va.vercel-scripts.com` (the analytics
+     debug script). Production analytics loads `/_vercel/insights/script.js`
+     from this origin.
+   - `/handler` also allows `'unsafe-eval'`, and may frame
+     `https://js.stripe.com`. Stack's `SsrScript` re-runs an inline script
+     with `eval` so the handler hydrates, and the payments panel loads
+     Stripe.js, which inserts that frame. A production browser pass of the
+     other pages did not hit either. Keep both exceptions on `/handler`.
+   - `/edit` does **not** use `'strict-dynamic'` or `'unsafe-eval'`. Monaco
+     is served from `/monaco` (see `scripts/copy-monaco.mjs`). Its loader
+     probes `new Function` and, when that throws, falls back to same-origin
+     `<script src>` and `importScripts`. `'strict-dynamic'` would ignore
+     `'self'` and that fallback would not load.
+   - The editor preview is `/preview/frame` inside a sandboxed iframe, not
+     a `srcdoc`. Generated HTML does not inherit the app policy. The frame
+     only accepts a document when its origin is opaque, so the URL cannot
+     be used to run generated script on this origin.
+   - Connections: this origin, `api.stack-auth.com`, `r.stack-auth.com`,
+     other `*.stack-auth.com` hosts (Stack asks its API for extra backends),
+     and the Convex deployment over `https` and `wss` (or `ws` when the
+     deployment URL is `http`).
+   - Frames: this origin. The editor may also frame `https://*.pages.dev`
+     (the Cloudflare preview). Development may frame `app.stack-auth.com`
+     for Stack's localhost dev tool.
+   - Images and fonts: this origin, `data:`, and `blob:` for images.
+     OAuth to GitHub, Cloudflare, and Netlify is a top-level navigation,
+     which this policy does not list because CSP does not apply to it.
+   - `next.config.mjs` still enforces `frame-ancestors 'self'` on app
+     responses while the full policy is report-only. `/results` and
+     `/preview/<project>` keep their own sandbox headers.
 
 ---
 
@@ -176,8 +230,10 @@ Redirect URIs follow the same shape:
 ## 5. Still open
 
 - **Visual regression.** No screenshot tests. `bun run test:e2e` covers the
-  public pages and headers; signed-in flows need test accounts on Stack Auth
-  and a Convex deployment to run against.
+  public pages and, in the same command, signed-in flows against a dev-only
+  seam (`MAF_E2E_AUTH=1`, refused when `NODE_ENV` is production or the process
+  is `next build` / `next start`). That seam is not a substitute for the live
+  Stack Auth, Convex, and provider checks in the release list above.
 - **Dev-only advisories.** `bun audit` (all deps) still reports minimatch,
   picomatch and brace-expansion through ESLint's own dependencies, and
   `elliptic` (low, no fixed release) through Stack Auth. CI audits production

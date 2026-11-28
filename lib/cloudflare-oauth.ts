@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { providerSignal } from '@/lib/fetch-timeout';
+
 const AUTHORIZATION_URL = 'https://dash.cloudflare.com/oauth2/auth';
 const TOKEN_URL = 'https://dash.cloudflare.com/oauth2/token';
 const REVOKE_URL = 'https://dash.cloudflare.com/oauth2/revoke';
@@ -75,6 +77,7 @@ async function tokenRequest(params: URLSearchParams) {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: params,
+    signal: providerSignal({ body: params }),
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error('Cloudflare authorization failed');
@@ -120,6 +123,7 @@ export async function revokeCloudflareOAuthToken(token: string) {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: new URLSearchParams({ token }),
+    signal: providerSignal(),
   });
   return response.ok;
 }
