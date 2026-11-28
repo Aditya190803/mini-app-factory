@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { LogOut, Settings, LayoutGrid, ShieldCheck } from 'lucide-react'
 import { Button, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/components/kit'
 import { cn } from '@/lib/utils'

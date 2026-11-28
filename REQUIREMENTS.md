@@ -176,8 +176,10 @@ Redirect URIs follow the same shape:
 ## 5. Still open
 
 - **Visual regression.** No screenshot tests. `bun run test:e2e` covers the
-  public pages and headers; signed-in flows need test accounts on Stack Auth
-  and a Convex deployment to run against.
+  public pages and, in the same command, signed-in flows against a dev-only
+  seam (`MAF_E2E_AUTH=1`, refused when `NODE_ENV` is production or the process
+  is `next build` / `next start`). That seam is not a substitute for the live
+  Stack Auth, Convex, and provider checks in the release list above.
 - **Dev-only advisories.** `bun audit` (all deps) still reports minimatch,
   picomatch and brace-expansion through ESLint's own dependencies, and
   `elliptic` (low, no fixed release) through Stack Auth. CI audits production
