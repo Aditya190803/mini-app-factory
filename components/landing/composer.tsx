@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { ArrowUp, Link2, TriangleAlert, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button, IconButton, Kbd, Callout, PlateFrame } from '@/components/kit'
