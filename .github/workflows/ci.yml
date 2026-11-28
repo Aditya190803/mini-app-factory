@@ -85,7 +85,10 @@ jobs:
           NEXT_PUBLIC_STACK_PUBLISHABLE_CLIENT_KEY: pck_placeholder
           STACK_SECRET_SERVER_KEY: ssk_placeholder
 
-  # Smoke tests against the production build: public pages, health, robots, headers.
+  # Production-build smoke tests, plus authenticated flows on a dev server.
+  # The authenticated server uses MAF_E2E_AUTH, a local Convex test process,
+  # and a local AI stub. No Stack, Convex, or provider secrets. The seam is
+  # off in this production build.
   e2e:
     needs: quality
     runs-on: ubuntu-latest

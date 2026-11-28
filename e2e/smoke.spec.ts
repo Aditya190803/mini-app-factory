@@ -50,3 +50,8 @@ test('the editor sends security headers', async ({ request }) => {
   expect(reportOnly).not.toMatch(/script-src [^;]*'unsafe-inline'/);
   expect(headers['reporting-endpoints']).toContain('/api/csp-report');
 });
+
+test('the authenticated test seam is closed on the production server', async ({ request }) => {
+  expect((await request.get('/api/e2e/convex')).status()).toBe(404);
+  expect((await request.post('/api/e2e/convex', { data: { kind: 'query', name: 'projects:getUserProjects' } })).status()).toBe(404);
+});

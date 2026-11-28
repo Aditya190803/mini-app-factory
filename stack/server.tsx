@@ -1,6 +1,6 @@
 import "server-only";
 
-import { StackServerApp } from "@stackframe/stack";
+import { StackServerApp } from "@/stack/server-app";
 import { stackClientApp } from "./client";
 
 export const stackServerApp = new StackServerApp({
