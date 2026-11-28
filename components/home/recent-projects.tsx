@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { Badge, Skeleton, StatusDot } from '@/components/kit'

@@ -1,3 +1,21 @@
+/**
+ * Dev-only module aliases for authenticated Playwright.
+ * Off for `next build` / `next start` and whenever NODE_ENV is production,
+ * so a production build keeps the real Stack and Convex clients.
+ *
+ * Paths stay project-relative. Turbopack on Windows rejects absolute aliases
+ * ("windows imports are not implemented yet").
+ */
+const e2eAuth =
+  process.env.MAF_E2E_AUTH === '1' &&
+  process.env.NODE_ENV !== 'production' &&
+  !process.argv.includes('build') &&
+  !process.argv.includes('start');
+
+function e2eModule(file) {
+  return `./e2e/support/${file}`;
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // `typescript.ignoreBuildErrors` used to be set here, which meant a type
@@ -28,6 +46,23 @@ const nextConfig = {
       },
     ]
   },
+  ...(e2eAuth
+    ? {
+        turbopack: {
+          resolveAlias: {
+            // One alias per entry. A single replacement for `@stackframe/stack`
+            // pulled the server cookie reader into the client bundle.
+            '@/stack/user': e2eModule('stack-client-stub.tsx'),
+            '@/stack/provider': e2eModule('stack-provider-stub.tsx'),
+            '@/stack/handler': e2eModule('stack-client-stub.tsx'),
+            '@/stack/client-app': e2eModule('stack-app-stub.ts'),
+            '@/stack/server-app': e2eModule('stack-server-stub.ts'),
+            'convex/react': e2eModule('convex-react-stub.tsx'),
+            'convex/browser': e2eModule('convex-browser-stub.ts'),
+          },
+        },
+      }
+    : {}),
   async redirects() {
     return [
       // The project list is called Projects everywhere in the interface, so the

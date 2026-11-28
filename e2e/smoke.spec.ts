@@ -42,3 +42,8 @@ test('the editor sends security headers', async ({ request }) => {
   const headers = response.headers();
   expect(headers['x-content-type-options']).toBe('nosniff');
 });
+
+test('the authenticated test seam is closed on the production server', async ({ request }) => {
+  expect((await request.get('/api/e2e/convex')).status()).toBe(404);
+  expect((await request.post('/api/e2e/convex', { data: { kind: 'query', name: 'projects:getUserProjects' } })).status()).toBe(404);
+});
