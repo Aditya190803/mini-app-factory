@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { providerSignal } from '@/lib/fetch-timeout';
 import { githubRequest } from '@/lib/github';
 
 export class NetlifyApiError extends Error {
@@ -12,11 +13,12 @@ export class NetlifyApiError extends Error {
 export async function netlifyRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`https://api.netlify.com/api/v1${path}`, {
     ...init,
+    signal: providerSignal(init),
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers },
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { message?: string; errors?: unknown } | null;
-    const detail = body?.message ?? (body?.errors ? JSON.stringify(body.errors) : response.statusText);
+    const detail = typeof body?.message === 'string' ? body.message : response.statusText;
     throw new NetlifyApiError(response.status, `Netlify API error: ${response.status} ${detail}`);
   }
   return (await response.json()) as T;

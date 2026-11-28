@@ -67,5 +67,7 @@ describe('page-builder', () => {
     expect(html).toMatch(/<head>[\s\S]*main \{ color: red; \}[\s\S]*<\/head>/);
     expect(html).toContain('<main>Fragment</main>');
     expect(html).toContain('id="preview-bridge"');
+    expect(html).toContain("type: 'preview-document-ready'");
+    expect(html).toContain("type === 'render-html'");
   });
 });

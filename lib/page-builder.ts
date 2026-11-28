@@ -265,6 +265,13 @@ export function assembleFullPage(
     });
 
     window.addEventListener('message', (event) => {
+      if (event.source !== window.parent || !event.data) return;
+      if (event.data.type === 'render-html' && typeof event.data.html === 'string') {
+        document.open();
+        document.write(event.data.html);
+        document.close();
+        return;
+      }
       if (event.data.type === 'update-css') {
         const { file, content } = event.data;
         let style = document.querySelector(\`style[data-file="\${file}"]\`);
@@ -385,6 +392,7 @@ export function assembleFullPage(
         e.target.style.outline = '';
       }
     });
+    window.parent.postMessage({ type: 'preview-document-ready' }, '*');
   })();
 </script>`;
     if ($('head').length > 0) $('head').append(bridgeScript);

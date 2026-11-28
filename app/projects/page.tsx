@@ -3,7 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useUser } from '@stackframe/stack'
+import { useUser } from '@/stack/user'
 import { useMutation, useQuery } from 'convex/react'
 import { toast } from 'sonner'
 import {

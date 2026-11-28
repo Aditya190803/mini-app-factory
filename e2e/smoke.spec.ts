@@ -41,4 +41,17 @@ test('the editor sends security headers', async ({ request }) => {
   const response = await request.get('/');
   const headers = response.headers();
   expect(headers['x-content-type-options']).toBe('nosniff');
+  expect(headers['content-security-policy']).toContain("frame-ancestors 'self'");
+  const reportOnly = headers['content-security-policy-report-only'] ?? '';
+  expect(reportOnly).toContain("default-src 'self'");
+  expect(reportOnly).toContain('report-uri /api/csp-report');
+  expect(reportOnly).toMatch(/script-src [^;]*'strict-dynamic'/);
+  expect(reportOnly).not.toMatch(/script-src [^;]*'unsafe-eval'/);
+  expect(reportOnly).not.toMatch(/script-src [^;]*'unsafe-inline'/);
+  expect(headers['reporting-endpoints']).toContain('/api/csp-report');
+});
+
+test('the authenticated test seam is closed on the production server', async ({ request }) => {
+  expect((await request.get('/api/e2e/convex')).status()).toBe(404);
+  expect((await request.post('/api/e2e/convex', { data: { kind: 'query', name: 'projects:getUserProjects' } })).status()).toBe(404);
 });

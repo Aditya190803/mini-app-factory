@@ -105,7 +105,7 @@ bun run lint            # zero warnings allowed
 bun run test:ci         # unit, route and Convex tests
 bun run test:coverage
 bun run build
-bun run test:e2e        # Playwright smoke tests against the build
+bun run test:e2e        # Playwright: public smoke tests, plus authenticated flows on a dev-only seam
 ```
 
 ## Layout

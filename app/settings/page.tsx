@@ -3,7 +3,7 @@
 import { toast } from 'sonner';
 
 import { useEffect, useState } from 'react';
-import { useUser } from '@stackframe/stack';
+import { useUser } from '@/stack/user';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {

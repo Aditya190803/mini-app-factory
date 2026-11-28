@@ -1,5 +1,6 @@
 import 'server-only';
 import { cloudflareSchemas } from '@/lib/cloudflare-schemas';
+import { providerSignal } from '@/lib/fetch-timeout';
 import { z } from 'zod';
 
 import { blake3 } from '@noble/hashes/blake3';
@@ -48,6 +49,7 @@ export class CloudflareApiError extends Error {
 export async function cloudflareRequest<T>(path: string, token: string, init?: RequestInit, schema?: z.ZodType<T>): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
+    signal: providerSignal(init),
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',

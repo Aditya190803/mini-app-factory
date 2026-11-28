@@ -7,7 +7,7 @@ import { getGlobalAdminModelConfig, getPersistedAISettings } from '@/lib/ai-sett
 import { appendProjectMessage, appendProjectRunEvent, createProjectRun, finishProjectRun } from '@/lib/project-runs';
 import { isAIProviderId } from '@/lib/ai-admin-config';
 import { aiQuotaBuckets, consumeRateLimit, rateLimitedResponse } from '@/lib/rate-limit';
-import { reportError } from '@/lib/error-reporting';
+import { redactSecrets, reportError } from '@/lib/error-reporting';
 
 const schema = z.object({
   projectName: z.string().trim().min(1).max(120),
@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       await finishProjectRun({ projectId, runId, status: 'cancelled', usage }).catch(() => {});
       return Response.json({ error: 'Discussion cancelled', code: 'ABORTED' }, { status: 499 });
     }
-    const message = error instanceof Error ? error.message : 'Discussion failed';
+    const message = redactSecrets(error instanceof Error ? error.message : 'Discussion failed').slice(0, 500);
     await reportError(error, { source: 'discuss', project: parsed.data.projectName });
     await appendProjectMessage(parsed.data.projectName, 'system', `Discussion failed: ${message}`, 'failed').catch(() => {});
     await finishProjectRun({ projectId, runId, status: 'failed', errorCode: 'DISCUSS_ERROR', errorMessage: message, usage }).catch(() => {});
