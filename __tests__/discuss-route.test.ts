@@ -34,7 +34,10 @@ vi.mock('@/lib/rate-limit', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/rate-limit')>();
   return { ...actual, consumeRateLimit: vi.fn() };
 });
-vi.mock('@/lib/error-reporting', () => ({ reportError: vi.fn() }));
+vi.mock('@/lib/error-reporting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/error-reporting')>()),
+  reportError: vi.fn(),
+}));
 
 const { stackServerApp } = await import('@/stack/server');
 const { getProject } = await import('@/lib/projects');
