@@ -76,9 +76,10 @@ function AppLoading() {
 }
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  // With an enforced CSP (proxy.ts) scripts need the per-request nonce, which means rendering
-  // dynamically. Report-only mode keeps pages static.
-  const nonce = process.env.CSP_ENFORCE === '1' ? (await headers()).get('x-nonce') ?? undefined : undefined
+  // The CSP nonce is per request in both report-only and enforcing mode, so this
+  // layout renders dynamically either way. A static shell would ship scripts
+  // without the nonce, and report-only mode would then be a stream of false alarms.
+  const nonce = (await headers()).get('x-nonce') ?? undefined
   return (
     <html
       lang="en"
