@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { publicReferenceUrl } from '@/lib/url-reference';
+
 /** Max text from Exa passed into generation prompts. */
 const EXA_TEXT_MAX_CHARS = 12_000;
 
@@ -26,14 +28,6 @@ type ExaContentsResponse = {
   statuses?: Array<{ id: string; status: string; error?: string }>;
 };
 
-function normalizeUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
-}
-
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}\n\n[truncated]`;
@@ -54,7 +48,10 @@ export function formatExaContextForPrompt(ctx: ExaUrlContext): string {
 
 /** Fetch LLM-ready page context from Exa Contents API. */
 export async function fetchExaUrlContext(rawUrl: string, apiKey: string): Promise<ExaUrlContext> {
-  const url = normalizeUrl(rawUrl);
+  const url = publicReferenceUrl(rawUrl);
+  if (!url) {
+    throw new Error('Reference URL must be a public http(s) address');
+  }
 
   const res = await fetch('https://api.exa.ai/contents', {
     method: 'POST',
@@ -72,8 +69,8 @@ export async function fetchExaUrlContext(rawUrl: string, apiKey: string): Promis
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Exa API error (${res.status}): ${errText.slice(0, 300)}`);
+    // The body can echo the request, including the API key. Keep it off the error.
+    throw new Error(`Exa API error (${res.status})`);
   }
 
   const data = (await res.json()) as ExaContentsResponse;

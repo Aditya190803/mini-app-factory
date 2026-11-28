@@ -1,6 +1,7 @@
 import { stackServerApp } from "@/stack/server";
 import { consumeOAuthStateCookie, getBaseUrl } from "@/lib/oauth";
 import { upsertIntegrationTokens } from "@/lib/integrations";
+import { providerSignal } from "@/lib/fetch-timeout";
 
 const COOKIE_NAME = "oauth_netlify_state";
 
@@ -42,11 +43,12 @@ export async function GET(req: Request) {
       client_secret: clientSecret,
       redirect_uri: redirectUri,
     }),
+    signal: providerSignal(),
   });
 
   if (!tokenResp.ok) {
-    // Log, don't return: the upstream body can echo request details.
-    console.error("Netlify token exchange failed:", tokenResp.status, await tokenResp.text().catch(() => ""));
+    // Status only. The body can echo the client secret or the authorization code.
+    console.error("Netlify token exchange failed", { status: tokenResp.status });
     return Response.json({ error: "Netlify token exchange failed" }, { status: 502 });
   }
 

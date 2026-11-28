@@ -12,7 +12,7 @@ import { resolveOpenCodeModel } from '@/lib/opencode-models';
 import { resolveGatewayModel } from '@/lib/gateway-models';
 import { validateGeneratedProject } from '@/lib/generated-project-validation';
 import { RUN_BUDGET_MS, sumUsage } from '@/lib/ai-usage';
-import { reportError } from '@/lib/error-reporting';
+import { redactSecrets, reportError } from '@/lib/error-reporting';
 
 export function classifyGenerationError(raw: unknown): { code: string; message: string } {
   try {
@@ -52,9 +52,10 @@ export function classifyGenerationError(raw: unknown): { code: string; message: 
     if (/network|enotfound|eai_again|econnrefused|econnreset/.test(m)) {
       return { code: 'AI_NETWORK_ERROR', message: 'Network error contacting AI provider. Ensure server can reach the provider and try again.' };
     }
-    if (m.includes('failed to save')) return { code: 'SAVE_FAILED', message: rawMsg.slice(0, 400) };
+    if (m.includes('failed to save')) return { code: 'SAVE_FAILED', message: redactSecrets(rawMsg).slice(0, 400) };
 
-    const concise = rawMsg.length > 800 ? rawMsg.slice(0, 800) + '…' : rawMsg;
+    const redacted = redactSecrets(rawMsg);
+    const concise = redacted.length > 800 ? redacted.slice(0, 800) + '…' : redacted;
     return { code: 'AI_ERROR', message: concise };
   } catch {
     return { code: 'AI_ERROR', message: 'Unknown error contacting AI provider' };
