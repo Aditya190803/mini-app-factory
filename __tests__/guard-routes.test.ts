@@ -212,17 +212,22 @@ describe('GitHub repo check and org list', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ login: 'acme' }))
       .mockResolvedValueOnce(new Response('missing', { status: 404 }));
-    const free = await GET(new Request('https://factory.example/check?name=my app'));
+    expect((await GET(new Request('https://factory.example/check?name=my app'))).status).toBe(400);
+    expect((await GET(new Request('https://factory.example/check?name=app&owner=../evil'))).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const free = await GET(new Request('https://factory.example/check?name=my-app'));
     expect(await free.json()).toEqual({ available: true, owner: 'acme' });
-    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/repos/acme/my%20app');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/repos/acme/my-app');
 
     fetchMock.mockResolvedValueOnce(Response.json({ id: 1 }));
     expect(await (await GET(new Request('https://factory.example/check?name=app&owner=acme'))).json()).toMatchObject({ available: false });
 
     fetchMock.mockResolvedValueOnce(new Response('rate limit', { status: 403 }));
     const failed = await GET(new Request('https://factory.example/check?name=app&owner=acme'));
-    expect(failed.status).toBe(500);
-    expect(await failed.json()).toMatchObject({ error: 'GitHub API error' });
+    expect(failed.status).toBe(502);
+    const failedText = await failed.text();
+    expect(JSON.parse(failedText)).toMatchObject({ error: 'GitHub API error' });
+    expect(failedText).not.toContain('rate limit');
   });
 
   test('lists org logins and does not call GitHub without a token', async () => {
@@ -233,6 +238,6 @@ describe('GitHub repo check and org list', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json([{ login: 'acme', id: 1 }, { login: 'other', id: 2 }]));
     expect(await (await GET()).json()).toEqual({ orgs: ['acme', 'other'] });
     vi.mocked(fetch).mockResolvedValueOnce(new Response('nope', { status: 401 }));
-    expect((await GET()).status).toBe(500);
+    expect((await GET()).status).toBe(502);
   });
 });
