@@ -18,6 +18,9 @@ function e2eModule(file) {
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: {
+    agentUpgrade: "security",
+  },
   // `typescript.ignoreBuildErrors` used to be set here, which meant a type
   // error shipped instead of failing the build. The tree typechecks clean, so
   // the escape hatch is gone: if `bun run typecheck` passes, so does the build,
