@@ -59,15 +59,18 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Authentication required', code: 'UNAUTHORIZED', requestId }, { status: 401 });
     }
 
-    const projectRecord = await getProject(projectName);
+    const [projectRecord, globalAdminConfig, persistedSettings] = await Promise.all([
+      getProject(projectName),
+      getGlobalAdminModelConfig(),
+      getPersistedAISettings(),
+    ]);
     const access = assertProjectRole(projectRecord, user.id, 'editor');
     if (!access.ok) {
       const code = access.status === 404 ? 'PROJECT_NOT_FOUND' : access.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN';
       return Response.json({ error: access.message, code, requestId }, { status: access.status });
     }
     const project = access.project;
-
-    const [globalAdminConfig, persistedSettings] = await Promise.all([getGlobalAdminModelConfig(), getPersistedAISettings()]);
+    const projectIdHint = project.projectId;
     const runtimeConfig: AIRuntimeConfig = {
       adminConfig: globalAdminConfig,
       byokConfig: persistedSettings.byokConfig,
@@ -92,7 +95,7 @@ export async function POST(request: Request) {
     const finalPrompt = enriched.prompt;
     let run: Awaited<ReturnType<typeof createProjectRun>>;
     try {
-      run = await createProjectRun(projectName, 'initial', basePrompt);
+      run = await createProjectRun(projectName, 'initial', basePrompt, projectIdHint);
     } catch (err) {
       if (err instanceof Error && err.message.includes('RUN_IN_PROGRESS')) {
         return Response.json({ error: 'A build is already running for this project.', code: 'RUN_IN_PROGRESS', requestId }, { status: 409 });
@@ -100,7 +103,7 @@ export async function POST(request: Request) {
       throw err;
     }
     const { runId, projectId } = run;
-    await appendProjectMessage(projectName, 'user', basePrompt);
+    await appendProjectMessage(projectName, 'user', basePrompt, 'completed', undefined, projectId);
 
     // Aborted when the run is cancelled from the Stop button (watched below). A disconnected
     // browser does not abort: the durable run record lets the UI recover.
@@ -158,7 +161,7 @@ export async function POST(request: Request) {
             events.write('error', errorInfo.message);
             await events.flush();
             await finishProjectRun({ projectId, runId, status: 'failed', errorCode: errorInfo.code, errorMessage: errorInfo.message, usage: result.usage });
-            await appendProjectMessage(projectName, 'system', `Build failed: ${errorInfo.message}`, 'failed');
+            await appendProjectMessage(projectName, 'system', `Build failed: ${errorInfo.message}`, 'failed', undefined, projectId);
             sse.write({ status: 'error', error: errorInfo.message, code: errorInfo.code, requestId });
             return;
           }
@@ -166,8 +169,8 @@ export async function POST(request: Request) {
           events.write('completed', `Created ${result.files.length} project files`);
           await events.flush();
           await finishProjectRun({ projectId, runId, status: 'completed', usage: result.usage });
-          const messageId = await appendProjectMessage(projectName, 'assistant', `Built the initial project with ${result.files.length} files.`, 'completed', JSON.stringify({ files: result.files.map((file) => file.path) }));
-          await createProjectVersion(projectName, 'Initial build', JSON.stringify(result.files), messageId);
+          const messageId = await appendProjectMessage(projectName, 'assistant', `Built the initial project with ${result.files.length} files.`, 'completed', JSON.stringify({ files: result.files.map((file) => file.path) }), projectId);
+          await createProjectVersion(projectName, 'Initial build', JSON.stringify(result.files), messageId, projectId);
           // Keep the SSE payload small. Huge file bodies used to stall the browser parser and
           // leave the UI stuck on the last progress event. The editor loads files from Convex
           // after status flips to completed.
@@ -187,6 +190,7 @@ export async function POST(request: Request) {
           .catch(async (err) => {
             const errorInfo = classifyGenerationError(err instanceof Error ? err.message : err);
             await reportError(err, { source: 'generate', requestId, project: projectName });
+            await events.flush();
             // The project may have been deleted mid-run; that must not become an unhandled rejection.
             await finishProjectRun({ projectId, runId, status: 'failed', errorCode: errorInfo.code, errorMessage: errorInfo.message }).catch(() => undefined);
             sse.write({ status: 'error', error: errorInfo.message, code: errorInfo.code, requestId });

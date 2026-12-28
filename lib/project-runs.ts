@@ -13,11 +13,24 @@ async function resolveProject(projectName: string) {
   return { convex, project };
 }
 
-export async function createProjectRun(projectName: string, kind: 'initial' | 'build' | 'discuss' | 'repair', prompt: string) {
-  const { convex, project } = await resolveProject(projectName);
-  const runId = await convex.mutation(api.conversations.createRun, { projectId: project._id, kind, prompt });
-  return { runId, projectId: project._id };
+export async function createProjectRun(
+  projectName: string,
+  kind: 'initial' | 'build' | 'discuss' | 'repair',
+  prompt: string,
+  knownProjectId?: Id<'projects'>,
+) {
+  const convex = await getAuthedConvexClient();
+  const projectId = knownProjectId ?? (await resolveProject(projectName)).project._id;
+  const runId = await convex.mutation(api.conversations.createRun, { projectId, kind, prompt });
+  return { runId, projectId };
 }
+
+type RunEventInput = {
+  type: string;
+  message: string;
+  path?: string;
+  detailsJson?: string;
+};
 
 export async function appendProjectRunEvent(params: {
   projectId: Id<'projects'>;
@@ -31,19 +44,71 @@ export async function appendProjectRunEvent(params: {
   await convex.mutation(api.conversations.appendRunEvent, params);
 }
 
+const RUN_EVENT_BATCH = 25;
+
+export async function appendProjectRunEvents(params: {
+  projectId: Id<'projects'>;
+  runId: Id<'generationRuns'>;
+  events: RunEventInput[];
+}) {
+  if (params.events.length === 0) return;
+  const convex = await getAuthedConvexClient();
+  for (let index = 0; index < params.events.length; index += RUN_EVENT_BATCH) {
+    await convex.mutation(api.conversations.appendRunEvents, {
+      projectId: params.projectId,
+      runId: params.runId,
+      events: params.events.slice(index, index + RUN_EVENT_BATCH),
+    });
+  }
+}
+
+const RUN_EVENT_FLUSH_MS = 1_200;
+const TERMINAL_RUN_EVENTS = new Set(['completed', 'failed', 'cancelled', 'error']);
+
 /**
- * An event writer that preserves order. Events used to be written fire-and-forget, so two in
- * flight at once could commit out of order and the persisted feed disagreed with the live one.
- * Failures are logged and never break the run.
+ * Buffers run events and flushes them in order. A flush goes out about once a second, on a
+ * terminal event, and when the caller awaits `flush` before finishing the run. One batch is one
+ * Convex mutation, so a build no longer pays a round trip per progress line. A failed batch is
+ * logged and does not stop later batches.
  */
 export function createRunEventWriter(projectId: Id<'projects'>, runId: Id<'generationRuns'>, label: string) {
+  const buffer: RunEventInput[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
   let tail: Promise<void> = Promise.resolve();
-  const write = (type: string, message: string, path?: string) => {
+
+  const flushNow = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (buffer.length === 0) return tail;
+    const events = buffer.splice(0, buffer.length);
     tail = tail
-      .then(() => appendProjectRunEvent({ projectId, runId, type, message, path }))
+      .then(() => appendProjectRunEvents({ projectId, runId, events }))
       .catch((error) => console.error(`[${label}] failed to persist run event:`, error));
+    return tail;
   };
-  return { write, flush: () => tail };
+
+  const write = (type: string, message: string, path?: string, detailsJson?: string) => {
+    buffer.push({
+      type,
+      message,
+      ...(path !== undefined ? { path } : {}),
+      ...(detailsJson !== undefined ? { detailsJson } : {}),
+    });
+    if (TERMINAL_RUN_EVENTS.has(type)) {
+      void flushNow();
+      return;
+    }
+    if (!timer) {
+      timer = setTimeout(() => {
+        timer = null;
+        void flushNow();
+      }, RUN_EVENT_FLUSH_MS);
+    }
+  };
+
+  return { write, flush: () => flushNow() };
 }
 
 export async function finishProjectRun(params: {
@@ -62,9 +127,17 @@ export async function finishProjectRun(params: {
   });
 }
 
-export async function appendProjectMessage(projectName: string, role: 'user' | 'assistant' | 'system', content: string, status: 'completed' | 'failed' = 'completed', detailsJson?: string) {
-  const { convex, project } = await resolveProject(projectName);
-  return convex.mutation(api.conversations.appendMessage, { projectId: project._id, role, content, status, detailsJson });
+export async function appendProjectMessage(
+  projectName: string,
+  role: 'user' | 'assistant' | 'system',
+  content: string,
+  status: 'completed' | 'failed' = 'completed',
+  detailsJson?: string,
+  knownProjectId?: Id<'projects'>,
+) {
+  const convex = await getAuthedConvexClient();
+  const projectId = knownProjectId ?? (await resolveProject(projectName)).project._id;
+  return convex.mutation(api.conversations.appendMessage, { projectId, role, content, status, detailsJson });
 }
 
 export async function cancelProjectRun(projectName: string, runId: Id<'generationRuns'>) {
@@ -97,7 +170,14 @@ export function watchRunCancellation(
   return () => clearInterval(timer);
 }
 
-export async function createProjectVersion(projectName: string, summary: string, filesJson: string, messageId?: Id<'projectMessages'>) {
-  const { convex, project } = await resolveProject(projectName);
-  return convex.mutation(api.conversations.createVersion, { projectId: project._id, summary, filesJson, messageId });
+export async function createProjectVersion(
+  projectName: string,
+  summary: string,
+  filesJson: string,
+  messageId?: Id<'projectMessages'>,
+  knownProjectId?: Id<'projects'>,
+) {
+  const convex = await getAuthedConvexClient();
+  const projectId = knownProjectId ?? (await resolveProject(projectName)).project._id;
+  return convex.mutation(api.conversations.createVersion, { projectId, summary, filesJson, messageId });
 }

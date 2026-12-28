@@ -7,6 +7,7 @@ vi.mock('@/stack/server', () => ({
 
 vi.mock('@/lib/projects', () => ({
   getProject: vi.fn(),
+  getPreviewPageBundle: vi.fn(),
   getFile: vi.fn(),
   getFiles: vi.fn(),
 }));
@@ -70,17 +71,16 @@ describe('GET /preview/[projectName]', () => {
   test('returns rendered html for owner preview', async () => {
     const { GET } = await import('@/app/preview/[projectName]/[[...path]]/route');
     const { stackServerApp } = await import('@/stack/server');
-    const { getProject, getFile, getFiles } = await import('@/lib/projects');
+    const { getProject, getPreviewPageBundle } = await import('@/lib/projects');
     (stackServerApp.getUser as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ id: 'user_123' });
     (getProject as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ accessRole: 'owner', userId: 'user_123' });
-    (getFile as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      path: 'index.html',
-      content: '<h1>Demo</h1>',
-      fileType: 'page',
+    (getPreviewPageBundle as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      name: 'demo-project',
+      filesVersion: 1,
+      updatedAt: 1,
+      file: { path: 'index.html', content: '<h1>Demo</h1>', language: 'html', fileType: 'page' },
+      files: [{ path: 'index.html', content: '<h1>Demo</h1>', language: 'html', fileType: 'page' }],
     });
-    (getFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
-      { path: 'index.html', content: '<h1>Demo</h1>', language: 'html', fileType: 'page' },
-    ]);
 
     const res = await GET(new Request('http://localhost/preview/demo') as never, {
       params: Promise.resolve({ projectName: 'demo-project' }),

@@ -1,4 +1,5 @@
 import { api } from "@/convex/_generated/api";
+import type { Id } from "@/convex/_generated/dataModel";
 import { normalizeProjectMetadata, projectFileRecordSchema, type ProjectMetadata } from "./project-metadata";
 import { getAuthedConvexClient, getPublicConvexClient } from "./convex-server";
 
@@ -102,12 +103,12 @@ export async function getProjectCloudflareEnvVars(projectName: string): Promise<
   return await convex.query(api.projects.getProjectCloudflareEnvVars, { projectName });
 }
 
-export async function getProject(name: string): Promise<ProjectMetadata | null> {
+export async function getProject(name: string): Promise<(ProjectMetadata & { projectId: Id<"projects"> }) | null> {
   const convex = await getConvex();
   const project = await convex.query(api.projects.getProject, { projectName: name });
   if (!project) return null;
 
-  return toProjectMetadata(project);
+  return { ...toProjectMetadata(project), projectId: project._id };
 }
 
 export async function getUserProjects(): Promise<ProjectMetadata[]> {
@@ -131,17 +132,26 @@ export async function getFile(projectName: string, path: string) {
   return await convex.query(api.files.getFileByPath, { projectId: project._id, path });
 }
 
-/** Files plus the filesVersion they were read at, from one consistent read. */
-export async function getFilesSnapshot(projectName: string) {
-  const convex = await getConvex();
-  const project = await convex.query(api.projects.getProject, { projectName });
-  if (!project) return null;
-  const snapshot = await convex.query(api.files.getFilesSnapshot, { projectId: project._id });
+function parseFilesSnapshot(snapshot: { files: unknown[]; filesVersion: number } | null) {
   if (!snapshot) return null;
   return {
     files: snapshot.files.map((file) => projectFileRecordSchema.parse(file)),
     filesVersion: snapshot.filesVersion,
   };
+}
+
+/** Files plus the filesVersion they were read at. Skips the name lookup when the caller has the id. */
+export async function getFilesSnapshotById(projectId: Id<"projects">) {
+  const convex = await getConvex();
+  return parseFilesSnapshot(await convex.query(api.files.getFilesSnapshot, { projectId }));
+}
+
+/** Files plus the filesVersion they were read at, from one consistent read. */
+export async function getFilesSnapshot(projectName: string) {
+  const convex = await getConvex();
+  const project = await convex.query(api.projects.getProject, { projectName });
+  if (!project) return null;
+  return parseFilesSnapshot(await convex.query(api.files.getFilesSnapshot, { projectId: project._id }));
 }
 
 /**
@@ -195,4 +205,53 @@ export async function getPublishedFiles(projectName: string) {
 
 export async function getPublishedFile(projectName: string, path: string) {
   return await getPublicConvexClient().query(api.files.getPublishedFile, { projectName, path });
+}
+
+export interface PageBundle {
+  name: string;
+  html?: string;
+  favicon?: string;
+  globalSeo?: ProjectMetadata["globalSeo"];
+  seoData?: ProjectMetadata["seoData"];
+  filesVersion: number;
+  updatedAt: number;
+  file: { path: string; content: string; language: string; fileType: string } | null;
+  files: Array<{ path: string; content: string; language: string; fileType: string }>;
+}
+
+function toPageBundle(record: {
+  projectName: string;
+  html?: string;
+  favicon?: string;
+  globalSeo?: PageBundle["globalSeo"];
+  seoData?: PageBundle["seoData"];
+  filesVersion: number;
+  updatedAt: number;
+  file: PageBundle["file"];
+  files: PageBundle["files"];
+}): PageBundle {
+  return {
+    name: record.projectName,
+    html: record.html,
+    favicon: record.favicon,
+    globalSeo: record.globalSeo,
+    seoData: record.seoData,
+    filesVersion: record.filesVersion,
+    updatedAt: record.updatedAt,
+    file: record.file ? projectFileRecordSchema.parse(record.file) : null,
+    files: record.files.map((file) => projectFileRecordSchema.parse(file)),
+  };
+}
+
+/** Published page, shared assets, and metadata in one anonymous query. */
+export async function getPublishedPageBundle(projectName: string, path: string): Promise<PageBundle | null> {
+  const bundle = await getPublicConvexClient().query(api.files.getPublishedPageBundle, { projectName, path });
+  return bundle ? toPageBundle(bundle) : null;
+}
+
+/** Member preview of the same bundle. Uses the request-scoped authed client. */
+export async function getPreviewPageBundle(projectName: string, path: string): Promise<PageBundle | null> {
+  const convex = await getConvex();
+  const bundle = await convex.query(api.files.getPreviewPageBundle, { projectName, path });
+  return bundle ? toPageBundle(bundle) : null;
 }

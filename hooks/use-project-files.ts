@@ -13,6 +13,52 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'conflict';
 
 type ConfirmFn = (options: { title: string; description: string; confirmLabel?: string }) => Promise<boolean>;
 
+/** One content edit keeps the fast path. Adds, deletes, and multi-file edits take the full save. */
+function noteFileEdit(
+  previous: ProjectFile[],
+  next: ProjectFile[],
+  dirtyPaths: Set<string>,
+  fullSave: { current: boolean },
+) {
+  if (previous === next || fullSave.current) return;
+  const previousByPath = new Map(previous.map((file) => [file.path, file]));
+  if (previous.length !== next.length) {
+    fullSave.current = true;
+    dirtyPaths.clear();
+    return;
+  }
+  let changed: string | null = null;
+  const seen = new Set<string>();
+  for (const file of next) {
+    if (seen.has(file.path)) {
+      fullSave.current = true;
+      dirtyPaths.clear();
+      return;
+    }
+    seen.add(file.path);
+    const before = previousByPath.get(file.path);
+    if (!before) {
+      fullSave.current = true;
+      dirtyPaths.clear();
+      return;
+    }
+    if (before.content !== file.content || before.language !== file.language || before.fileType !== file.fileType) {
+      if (changed) {
+        fullSave.current = true;
+        dirtyPaths.clear();
+        return;
+      }
+      changed = file.path;
+    }
+  }
+  if (seen.size !== previous.length || !changed) return;
+  dirtyPaths.add(changed);
+  if (dirtyPaths.size > 1) {
+    fullSave.current = true;
+    dirtyPaths.clear();
+  }
+}
+
 function toProjectFiles(records: Array<{ path: string; content: string; language: string; fileType: string }>): ProjectFile[] {
   return records.map((file) => ({
     path: file.path,
@@ -37,7 +83,7 @@ export function useProjectFiles(params: {
   onLoaded: (files: ProjectFile[]) => void;
 }) {
   const { projectName, initialHTML, initialPrompt, projectData, signedIn, confirm, onLoaded } = params;
-  const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [files, setFilesState] = useState<ProjectFile[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [conflictKind, setConflictKind] = useState<'version' | 'error' | null>(null);
@@ -58,17 +104,32 @@ export function useProjectFiles(params: {
   /** The files array last known to match the server. Autosave skips when nothing changed since. */
   const lastSavedRef = useRef<ProjectFile[] | null>(null);
   const filesRef = useRef<ProjectFile[]>([]);
+  /** Paths whose content changed since the last successful save. One path uses `saveFile`. */
+  const dirtyPathsRef = useRef(new Set<string>());
+  /** Adds, deletes, or more than one dirty path. Those go through `saveFiles`. */
+  const fullSaveRef = useRef(false);
   const onLoadedRef = useRef(onLoaded);
   useEffect(() => {
     onLoadedRef.current = onLoaded;
   }, [onLoaded]);
-  useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
 
   const saveProject = useMutation(api.projects.saveProject);
   const saveFilesAction = useMutation(api.files.saveFiles);
+  const saveFileAction = useMutation(api.files.saveFile);
   const migrateLegacyFilesAction = useMutation(api.files.migrateLegacyFiles);
+
+  const setFiles = useCallback((value: ProjectFile[] | ((current: ProjectFile[]) => ProjectFile[])) => {
+    const previous = filesRef.current;
+    const next = typeof value === 'function' ? value(previous) : value;
+    filesRef.current = next;
+    if (next === lastSavedRef.current) {
+      dirtyPathsRef.current.clear();
+      fullSaveRef.current = false;
+    } else {
+      noteFileEdit(previous, next, dirtyPathsRef.current, fullSaveRef);
+    }
+    setFilesState(next);
+  }, []);
   const projectFiles = useQuery(api.files.getFilesByProject, projectData?._id ? { projectId: projectData._id } : 'skip');
 
   useEffect(() => {
@@ -81,6 +142,9 @@ export function useProjectFiles(params: {
       lastSavedRef.current = loadedFiles;
     } else if (initialHTML) {
       loadedFiles = migrateProject(initialHTML);
+      // Same reference as the state we are about to commit, so autosave does not write the
+      // legacy blob through saveFiles while migrateLegacyFiles is still in flight.
+      lastSavedRef.current = loadedFiles;
 
       // Hand the migration to Convex rather than writing it through saveFiles. An empty
       // projectFiles read is indistinguishable from one that has not propagated yet, and
@@ -145,11 +209,31 @@ export function useProjectFiles(params: {
       let current = nextFiles;
       let override = opts?.forceVersion;
       for (;;) {
-        const result = await saveFilesAction({
-          projectId: projectData._id,
-          files: current,
-          expectedVersion: override ?? filesVersionRef.current ?? undefined,
-        });
+        if (override === undefined && current === lastSavedRef.current) {
+          dirtyPathsRef.current.clear();
+          fullSaveRef.current = false;
+          break;
+        }
+        const full = fullSaveRef.current || override !== undefined || dirtyPathsRef.current.size !== 1;
+        const dirtyPath = dirtyPathsRef.current.size === 1 ? [...dirtyPathsRef.current][0] : undefined;
+        const dirtyFile = !full && dirtyPath ? current.find((file) => file.path === dirtyPath) : undefined;
+        fullSaveRef.current = false;
+        dirtyPathsRef.current.clear();
+        const expectedVersion = override ?? filesVersionRef.current ?? undefined;
+        const result = dirtyFile
+          ? await saveFileAction({
+            projectId: projectData._id,
+            path: dirtyFile.path,
+            content: dirtyFile.content,
+            language: dirtyFile.language,
+            fileType: dirtyFile.fileType,
+            expectedVersion,
+          })
+          : await saveFilesAction({
+            projectId: projectData._id,
+            files: current,
+            expectedVersion,
+          });
         filesVersionRef.current = result.filesVersion;
         lastSavedRef.current = current;
         override = undefined;
@@ -175,7 +259,7 @@ export function useProjectFiles(params: {
     } finally {
       savingRef.current = false;
     }
-  }, [canWrite, projectData?._id, saveFilesAction]);
+  }, [canWrite, projectData?._id, saveFileAction, saveFilesAction]);
 
   // Debounced autosave. Never retries while a save is in flight or parked in conflict: the parked
   // snapshot is stale by definition.
@@ -206,6 +290,9 @@ export function useProjectFiles(params: {
     if (filesVersion === undefined) return;
     filesVersionRef.current = filesVersion;
     lastSavedRef.current = savedFiles;
+    dirtyPathsRef.current.clear();
+    fullSaveRef.current = false;
+    pendingSaveRef.current = null;
     setConflictKind(null);
     setSaveStatus('idle');
   }, []);

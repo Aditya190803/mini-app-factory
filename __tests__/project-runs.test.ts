@@ -60,21 +60,37 @@ describe('project runs', () => {
     expect(convex.mutation.mock.calls.at(-1)?.[1]).toMatchObject({ role: 'user', content: 'hello', status: 'completed' });
   });
 
-  test('writes events in order and keeps going when one write fails', async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    convex.mutation.mockImplementationOnce(() => gate).mockRejectedValueOnce(new Error('convex down')).mockResolvedValue(undefined);
+  test('batches events in order, flushes on a timer, and keeps going when a batch fails', async () => {
+    vi.useFakeTimers();
+    convex.mutation.mockRejectedValueOnce(new Error('convex down')).mockResolvedValue(undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const writer = createRunEventWriter(projectId, runId, 'build');
     writer.write('progress', 'one');
-    await vi.waitFor(() => expect(convex.mutation).toHaveBeenCalledTimes(1));
     writer.write('progress', 'two');
-    writer.write('progress', 'three');
-    release();
+    expect(convex.mutation).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_200);
     await writer.flush();
-    expect(convex.mutation.mock.calls.map((call) => call[1].message)).toEqual(['one', 'two', 'three']);
+    expect(convex.mutation).toHaveBeenCalledTimes(1);
+    expect(convex.mutation.mock.calls[0]?.[1].events.map((event: { message: string }) => event.message)).toEqual(['one', 'two']);
     expect(error).toHaveBeenCalled();
+
+    writer.write('progress', 'three');
+    await writer.flush();
+    expect(convex.mutation.mock.calls[1]?.[1].events.map((event: { message: string }) => event.message)).toEqual(['three']);
     error.mockRestore();
+    vi.useRealTimers();
+  });
+
+  test('flushes a terminal event without waiting for the interval', async () => {
+    vi.useFakeTimers();
+    convex.mutation.mockResolvedValue(undefined);
+    const writer = createRunEventWriter(projectId, runId, 'build');
+    writer.write('progress', 'one');
+    writer.write('completed', 'done');
+    await writer.flush();
+    expect(convex.mutation).toHaveBeenCalledTimes(1);
+    expect(convex.mutation.mock.calls[0]?.[1].events.map((event: { type: string }) => event.type)).toEqual(['progress', 'completed']);
+    vi.useRealTimers();
   });
 
   test('aborts the model call when another request cancels the run', async () => {

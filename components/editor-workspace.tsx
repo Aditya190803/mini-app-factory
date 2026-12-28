@@ -70,6 +70,22 @@ function initialContent(fileType: ProjectFile['fileType'], projectName: string) 
 
 /** Below Tailwind's xl breakpoint the panes overlay the editor instead of sitting beside it. */
 const OVERLAY_QUERY = '(max-width: 1279px)';
+const PREVIEW_ASSEMBLE_DELAY_MS = 350;
+
+function isStyleOnlyChange(previous: ProjectFile[], next: ProjectFile[]): boolean {
+  if (previous.length === 0 || previous.length !== next.length) return false;
+  let changed = false;
+  for (let index = 0; index < next.length; index++) {
+    const before = previous[index];
+    const after = next[index];
+    if (!before || !after || before.path !== after.path || before.language !== after.language || before.fileType !== after.fileType) return false;
+    if (before.content !== after.content) {
+      if (after.fileType !== 'style') return false;
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 export default function EditorWorkspace({ initialHTML, initialPrompt, projectName, onBack }: EditorWorkspaceProps) {
   const { confirm, confirmDialog } = useConfirm();
@@ -198,16 +214,67 @@ export default function EditorWorkspace({ initialHTML, initialPrompt, projectNam
 
   const activeFile = useMemo(() => files.find((f) => f.path === activeFilePath) || files[0], [files, activeFilePath]);
 
+  const latestFilesRef = useRef(files);
+  const latestPathRef = useRef(activeFilePath);
+  latestFilesRef.current = files;
+  latestPathRef.current = activeFilePath;
+  const assembledFilesRef = useRef<ProjectFile[]>([]);
+  const assembledPathRef = useRef(activeFilePath);
+  const assembleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showingPreviewRef = useRef(activeTab !== 'code');
+  const [previewSnapshot, setPreviewSnapshot] = useState<{ files: ProjectFile[]; path: string }>({ files: [], path: activeFilePath });
+
+  // Cheerio assembly is synchronous and large. Skip it on the code tab and on CSS hot-swaps,
+  // and otherwise wait until typing pauses. The timer reads the latest files, so a CSS edit
+  // that lands while an HTML assemble is pending is included once, not per keystroke.
+  useEffect(() => {
+    const showingPreview = activeTab !== 'code';
+    const justOpened = showingPreview && !showingPreviewRef.current;
+    showingPreviewRef.current = showingPreview;
+    if (!showingPreview) {
+      if (assembleTimerRef.current !== null) {
+        clearTimeout(assembleTimerRef.current);
+        assembleTimerRef.current = null;
+      }
+      return;
+    }
+    if (files.length === 0) {
+      assembledFilesRef.current = [];
+      assembledPathRef.current = activeFilePath;
+      setPreviewSnapshot({ files: [], path: activeFilePath });
+      return;
+    }
+    const cssOnly = !justOpened
+      && isStyleOnlyChange(assembledFilesRef.current, files)
+      && assembledPathRef.current === activeFilePath;
+    if (cssOnly) return;
+    const delay = justOpened || assembledFilesRef.current.length === 0 ? 0 : PREVIEW_ASSEMBLE_DELAY_MS;
+    if (assembleTimerRef.current !== null) clearTimeout(assembleTimerRef.current);
+    assembleTimerRef.current = setTimeout(() => {
+      assembleTimerRef.current = null;
+      const snapshotFiles = latestFilesRef.current;
+      const snapshotPath = latestPathRef.current;
+      assembledFilesRef.current = snapshotFiles;
+      assembledPathRef.current = snapshotPath;
+      setPreviewSnapshot({ files: snapshotFiles, path: snapshotPath });
+    }, delay);
+  }, [files, activeFilePath, activeTab]);
+
+  useEffect(() => () => {
+    if (assembleTimerRef.current !== null) clearTimeout(assembleTimerRef.current);
+  }, []);
+
   const previewHtml = useMemo(() => {
-    if (files.length === 0) return '';
+    if (previewSnapshot.files.length === 0) return '';
+    const pagePath = previewSnapshot.path.endsWith('.html') ? previewSnapshot.path : 'index.html';
     return assembleFullPage(
-      activeFilePath.endsWith('.html') ? activeFilePath : 'index.html',
-      files,
+      pagePath,
+      previewSnapshot.files,
       projectName,
       { favicon: projectData?.favicon, globalSeo: projectData?.globalSeo, seoData: projectData?.seoData },
       true
     );
-  }, [files, activeFilePath, projectName, projectData?.favicon, projectData?.globalSeo, projectData?.seoData]);
+  }, [previewSnapshot, projectName, projectData?.favicon, projectData?.globalSeo, projectData?.seoData]);
 
   const deploy = useEditorDeploy({
     projectName,

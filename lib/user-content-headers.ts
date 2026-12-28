@@ -43,3 +43,27 @@ export function userContentHeaders(
     ...extra,
   };
 }
+
+/** Validator for a published page. `filesVersion` moves on every file write; `updatedAt` covers metadata. */
+export function publishedContentEtag(filesVersion: number, updatedAt = 0): string {
+  return `"${filesVersion}-${updatedAt}"`;
+}
+
+export function publishedContentHeaders(
+  contentType: string,
+  filesVersion: number,
+  updatedAt = 0,
+): Record<string, string> {
+  return userContentHeaders(contentType, {
+    'Cache-Control': 'public, max-age=60, must-revalidate',
+    ETag: publishedContentEtag(filesVersion, updatedAt),
+  });
+}
+
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  return ifNoneMatch.split(',').some((part) => {
+    const token = part.trim();
+    return token === etag || token === `W/${etag}`;
+  });
+}
