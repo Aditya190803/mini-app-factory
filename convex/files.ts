@@ -49,6 +49,59 @@ async function bumpFilesVersion(ctx: MutationCtx, projectId: Id<"projects">, pat
   return filesVersion;
 }
 
+const SHARED_FILE_TYPES = new Set(["partial", "style", "script"]);
+
+/** Same path fallbacks as `/results` and `/preview`: exact, `path/index.html`, then `path.html`. */
+function candidatePaths(filePath: string): string[] {
+  const paths = [filePath];
+  paths.push(filePath.endsWith("/") ? `${filePath}index.html` : `${filePath}/index.html`);
+  if (!filePath.includes(".")) paths.push(`${filePath}.html`);
+  return paths;
+}
+
+function toPublicFile(file: { path: string; content: string; language: string; fileType: string }) {
+  return {
+    path: file.path,
+    content: file.content,
+    language: file.language,
+    fileType: file.fileType,
+  };
+}
+
+/**
+ * The one file the URL asked for, plus the partials/styles/scripts a page assembly needs.
+ * Other pages, workers, and config stay in the database.
+ */
+function pageBundle(
+  files: Array<{ _id: unknown; path: string; content: string; language: string; fileType: string }>,
+  filePath: string,
+) {
+  const byPath = new Map<string, (typeof files)[number]>();
+  for (const file of files) if (!byPath.has(file.path)) byPath.set(file.path, file);
+
+  let matched: (typeof files)[number] | undefined;
+  for (const candidate of candidatePaths(filePath)) {
+    const found = byPath.get(candidate);
+    if (found) {
+      matched = found;
+      break;
+    }
+  }
+
+  const file = matched ? toPublicFile(matched) : null;
+  const needsAssembly = Boolean(matched && (matched.fileType === "page" || matched.path.endsWith(".html")));
+  if (!file || !needsAssembly) {
+    return { file, files: file ? [file] : [] };
+  }
+
+  const shared = [];
+  for (const entry of files) {
+    if (matched && entry._id === matched._id) continue;
+    if (SHARED_FILE_TYPES.has(entry.fileType)) shared.push(toPublicFile(entry));
+  }
+  return { file, files: [file, ...shared] };
+}
+
 /** Full records are available to any project member. */
 export const getFilesByProject = query({
   args: { projectId: v.id("projects") },
@@ -133,6 +186,61 @@ export const getPublishedFile = query({
   },
 });
 
+/**
+ * One round trip for `/results/*`: the published project, the file the path resolves to, and the
+ * shared partial/style/script files that page needs. Path fallbacks run in this transaction.
+ */
+export const getPublishedPageBundle = query({
+  args: { projectName: v.string(), path: v.string() },
+  handler: async (ctx, args) => {
+    const project = await ctx.db
+      .query("projects")
+      .withIndex("by_projectName", (q) => q.eq("projectName", args.projectName))
+      .first();
+    if (!project?.isPublished) return null;
+
+    const stored = await projectFiles(ctx, project._id, false);
+    const bundle = pageBundle(stored, args.path);
+    return {
+      projectName: project.projectName,
+      html: bundle.file ? undefined : project.html,
+      favicon: project.favicon,
+      globalSeo: project.globalSeo,
+      seoData: project.seoData,
+      filesVersion: project.filesVersion ?? 0,
+      updatedAt: project.updatedAt,
+      file: bundle.file,
+      files: bundle.files,
+    };
+  },
+});
+
+/** Same bundle for a signed-in member preview. Null when the caller cannot see the project. */
+export const getPreviewPageBundle = query({
+  args: { projectName: v.string(), path: v.string() },
+  handler: async (ctx, args) => {
+    const project = await ctx.db
+      .query("projects")
+      .withIndex("by_projectName", (q) => q.eq("projectName", args.projectName))
+      .first();
+    if (!project || !(await getProjectRole(ctx, project, await getUserId(ctx)))) return null;
+
+    const stored = await projectFiles(ctx, project._id, false);
+    const bundle = pageBundle(stored, args.path);
+    return {
+      projectName: project.projectName,
+      html: bundle.file ? undefined : project.html,
+      favicon: project.favicon,
+      globalSeo: project.globalSeo,
+      seoData: project.seoData,
+      filesVersion: project.filesVersion ?? 0,
+      updatedAt: project.updatedAt,
+      file: bundle.file,
+      files: bundle.files,
+    };
+  },
+});
+
 export const saveFile = mutation({
   args: {
     projectId: v.id("projects"),
@@ -155,10 +263,21 @@ export const saveFile = mutation({
       v.literal("migration"),
       v.literal("config")
     ),
+    /**
+     * The filesVersion the caller last read. When it is stale the write is rejected, same as
+     * `saveFiles`, so a single-file autosave cannot land on top of someone else's snapshot.
+     */
+    expectedVersion: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const project = await requireProjectAccessById(ctx, args.projectId);
     assertFileSize(args.path, args.content);
+    const currentVersion = project.filesVersion ?? 0;
+    if (args.expectedVersion !== undefined && args.expectedVersion !== currentVersion) {
+      throw new Error(
+        `Project files changed since they were loaded (expected v${args.expectedVersion}, now v${currentVersion}). Reload before saving.`
+      );
+    }
 
     const normalizedFileType = args.fileType === "html" ? "page" : args.fileType;
     const existing = await ctx.db
@@ -167,6 +286,15 @@ export const saveFile = mutation({
         q.eq("projectId", args.projectId).eq("path", args.path)
       )
       .first();
+
+    if (
+      existing &&
+      existing.content === args.content &&
+      existing.language === args.language &&
+      existing.fileType === normalizedFileType
+    ) {
+      return { fileId: existing._id, filesVersion: currentVersion };
+    }
 
     const now = Date.now();
     let fileId = existing?._id;
@@ -257,32 +385,42 @@ export const saveFiles = mutation({
 
     const now = Date.now();
     let pageCount = 0;
+    let changed = false;
 
-    // Get existing files to identify which ones to delete
     const existingFiles = await projectFiles(ctx, args.projectId, true);
+    const existingByPath = new Map<string, (typeof existingFiles)[number]>();
+    for (const existing of existingFiles) {
+      if (!existingByPath.has(existing.path)) existingByPath.set(existing.path, existing);
+    }
 
     const inputPaths = new Set(args.files.map(f => f.path));
 
-    // Delete files that are no longer in the input list
     for (const existing of existingFiles) {
       if (!inputPaths.has(existing.path)) {
         await ctx.db.delete(existing._id);
+        changed = true;
       }
     }
 
-    // Update or insert provided files
     for (const file of args.files) {
       const normalizedFileType =
         file.fileType === "html" ? "page" : file.fileType;
-      const existing = existingFiles.find(f => f.path === file.path);
+      const existing = existingByPath.get(file.path);
 
-      if (existing) {
-        await ctx.db.patch(existing._id, {
-          content: file.content,
-          language: file.language,
-          fileType: normalizedFileType,
-          updatedAt: now,
-        });
+      if (existing && inputPaths.has(existing.path)) {
+        const same =
+          existing.content === file.content &&
+          existing.language === file.language &&
+          existing.fileType === normalizedFileType;
+        if (!same) {
+          await ctx.db.patch(existing._id, {
+            content: file.content,
+            language: file.language,
+            fileType: normalizedFileType,
+            updatedAt: now,
+          });
+          changed = true;
+        }
       } else {
         await ctx.db.insert("projectFiles", {
           projectId: args.projectId,
@@ -293,9 +431,12 @@ export const saveFiles = mutation({
           createdAt: now,
           updatedAt: now,
         });
+        changed = true;
       }
       if (normalizedFileType === "page") pageCount++;
     }
+
+    if (!changed) return { filesVersion: currentVersion };
 
     await ctx.db.patch(args.projectId, {
       updatedAt: now,

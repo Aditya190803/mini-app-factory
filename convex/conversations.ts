@@ -187,23 +187,71 @@ export const createRun = mutation({
   },
 });
 
+const runEventArgs = {
+  type: v.string(),
+  message: v.string(),
+  path: v.optional(v.string()),
+  detailsJson: v.optional(v.string()),
+};
+
+async function insertRunEvents(
+  ctx: MutationCtx,
+  args: {
+    projectId: Id<'projects'>;
+    runId: Id<'generationRuns'>;
+    events: Array<{ type: string; message: string; path?: string; detailsJson?: string }>;
+  },
+) {
+  await requireProjectAccessById(ctx, args.projectId);
+  const run = await ctx.db.get(args.runId);
+  if (!run || run.projectId !== args.projectId) throw new Error('Run not found');
+  if (args.events.length === 0) return [];
+  const latest = await ctx.db.query('runEvents').withIndex('by_run_sequence', (q) => q.eq('runId', args.runId)).order('desc').first();
+  // Doubles as a heartbeat, so a long run is not mistaken for a stale one.
+  const now = Date.now();
+  if (ACTIVE_RUN_STATUSES.has(run.status)) await ctx.db.patch(args.runId, { updatedAt: now });
+  let sequence = latest?.sequence ?? 0;
+  const ids = [];
+  for (const event of args.events) {
+    sequence += 1;
+    ids.push(await ctx.db.insert('runEvents', {
+      projectId: args.projectId,
+      runId: args.runId,
+      type: event.type,
+      message: event.message,
+      path: event.path,
+      detailsJson: event.detailsJson,
+      sequence,
+      createdAt: now,
+    }));
+  }
+  return ids;
+}
+
 export const appendRunEvent = mutation({
   args: {
     projectId: v.id('projects'),
     runId: v.id('generationRuns'),
-    type: v.string(),
-    message: v.string(),
-    path: v.optional(v.string()),
-    detailsJson: v.optional(v.string()),
+    ...runEventArgs,
   },
   handler: async (ctx, args) => {
-    await requireProjectAccessById(ctx, args.projectId);
-    const run = await ctx.db.get(args.runId);
-    if (!run || run.projectId !== args.projectId) throw new Error('Run not found');
-    const latest = await ctx.db.query('runEvents').withIndex('by_run_sequence', (q) => q.eq('runId', args.runId)).order('desc').first();
-    // Doubles as a heartbeat, so a long run is not mistaken for a stale one.
-    if (ACTIVE_RUN_STATUSES.has(run.status)) await ctx.db.patch(args.runId, { updatedAt: Date.now() });
-    return ctx.db.insert('runEvents', { ...args, sequence: (latest?.sequence ?? 0) + 1, createdAt: Date.now() });
+    const { projectId, runId, ...event } = args;
+    const ids = await insertRunEvents(ctx, { projectId, runId, events: [event] });
+    return ids[0];
+  },
+});
+
+/** Ordered batch insert. One transaction, consecutive sequence numbers. */
+export const appendRunEvents = mutation({
+  args: {
+    projectId: v.id('projects'),
+    runId: v.id('generationRuns'),
+    events: v.array(v.object(runEventArgs)),
+  },
+  handler: async (ctx, args) => {
+    if (args.events.length > 50) throw new Error('Too many run events');
+    const ids = await insertRunEvents(ctx, args);
+    return { count: ids.length };
   },
 });
 

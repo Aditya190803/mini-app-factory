@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { stackServerApp } from '@/stack/server';
 import { assembleFullPage } from '@/lib/page-builder';
 import { assertProjectRole } from '@/lib/project-access';
-import { getFile, getFiles, getProject } from '@/lib/projects';
+import { getPreviewPageBundle, getProject } from '@/lib/projects';
 import { userContentHeaders } from '@/lib/user-content-headers';
 
 export async function GET(
@@ -24,18 +24,8 @@ export async function GET(
   const project = access.project;
 
   const filePath = segments ? segments.join('/') : 'index.html';
-  let file = await getFile(projectName, filePath);
-
-  if (!file) {
-    const indexInFolder = filePath.endsWith('/')
-      ? `${filePath}index.html`
-      : `${filePath}/index.html`;
-    file = await getFile(projectName, indexInFolder);
-
-    if (!file && !filePath.includes('.')) {
-      file = await getFile(projectName, `${filePath}.html`);
-    }
-  }
+  const bundle = await getPreviewPageBundle(projectName, filePath);
+  const file = bundle?.file ?? null;
 
   if (!file) {
     if (filePath === 'index.html' && project.html) {
@@ -50,8 +40,7 @@ export async function GET(
   let contentType = 'text/plain';
 
   if (file.fileType === 'page' || file.path.endsWith('.html')) {
-    const allFiles = await getFiles(projectName);
-    const projectFiles = allFiles.map((f: { path: string; content: string; language: string; fileType: string }) => ({
+    const projectFiles = (bundle?.files ?? []).map((f) => ({
       path: f.path,
       content: f.content,
       language: f.language as 'html' | 'css' | 'javascript',

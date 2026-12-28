@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { stackServerApp } from '@/stack/server';
-import { getProject, getFilesSnapshot } from '@/lib/projects';
+import { getProject, getFilesSnapshot, getFilesSnapshotById } from '@/lib/projects';
 import { accessDeniedResponse, assertProjectRole } from '@/lib/project-access';
 import { getServerEnv } from '@/lib/env';
 import { aiQuotaBuckets, consumeRateLimit, rateLimitedResponse } from '@/lib/rate-limit';
 import { usesOwnKeys } from '@/lib/ai-client';
 import { isAIProviderId } from '@/lib/ai-admin-config';
-import { getPersistedAISettings } from '@/lib/ai-settings-store';
+
 import { createSSEWriter } from '@/lib/sse-writer';
 import { reportError } from '@/lib/error-reporting';
 import { runTransformWork, classifyTransformError } from '@/lib/transform-run';
@@ -47,32 +47,37 @@ export async function POST(request: Request) {
       return Response.json({ error: message, code: 'ENV_INVALID', requestId }, { status: 500 });
     }
 
-    const user = await stackServerApp.getUser();
+    const settingsModulePromise = import('@/lib/ai-settings-store');
+    const [user, bodyResult, settingsModule] = await Promise.all([
+      stackServerApp.getUser(),
+      request.json().then(
+        (body) => ({ ok: true as const, body }),
+        () => ({ ok: false as const }),
+      ),
+      settingsModulePromise,
+    ]);
     if (!user) {
       return Response.json({ error: 'Authentication required', code: 'UNAUTHORIZED', requestId }, { status: 401 });
     }
-
-    const { getGlobalAdminModelConfig } = await import('@/lib/ai-settings-store');
-    const globalAdminConfig = await getGlobalAdminModelConfig();
-    const persistedSettings = await getPersistedAISettings();
-    const runtimeConfig = {
-      adminConfig: globalAdminConfig,
-      byokConfig: persistedSettings.byokConfig,
-    };
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
+    if (!bodyResult.ok) {
       return Response.json({ error: 'Invalid JSON payload', code: 'INVALID_JSON', requestId }, { status: 400 });
     }
-    const parsed = transformSchema.safeParse(body);
+    const parsed = transformSchema.safeParse(bodyResult.body);
     if (!parsed.success) {
       return Response.json({ error: 'Invalid payload', code: 'INVALID_PAYLOAD', requestId }, { status: 400 });
     }
 
     const { projectName, html, prompt, activeFile, modelId, providerId, expectedVersion } = parsed.data;
 
-    const project = projectName ? await getProject(projectName) : null;
+    const [globalAdminConfig, persistedSettings, project] = await Promise.all([
+      settingsModule.getGlobalAdminModelConfig(),
+      settingsModule.getPersistedAISettings(),
+      projectName ? getProject(projectName) : Promise.resolve(null),
+    ]);
+    const runtimeConfig = {
+      adminConfig: globalAdminConfig,
+      byokConfig: persistedSettings.byokConfig,
+    };
     if (projectName) {
       const access = assertProjectRole(project, user.id, 'editor');
       if (!access.ok) return accessDeniedResponse(access, requestId);
@@ -84,7 +89,9 @@ export async function POST(request: Request) {
     let finalFiles: ProjectFile[] = [];
     let filesVersion: number | undefined;
     if (projectName) {
-      const snapshot = await getFilesSnapshot(projectName);
+      const snapshot = project?.projectId
+        ? await getFilesSnapshotById(project.projectId)
+        : await getFilesSnapshot(projectName);
       if (!snapshot) {
         return Response.json({ error: 'Project not found', code: 'PROJECT_NOT_FOUND', requestId }, { status: 404 });
       }
